@@ -36,6 +36,16 @@ async function systemApiAuth(req, res, next) {
         expired: true,
       });
     }
+    // A project user token is signed with the same key but is bound to a
+    // project. Never treat one as a system token, even if its userId happens to
+    // collide with a system operator.
+    if (
+      decodedToken.project &&
+      decodedToken.project !== systemProjectCode
+    )
+      return res.status(401).json({
+        message: "Access denied. Invalid token.",
+      });
     // user
     const user = await getDocument({
       userId: systemDatabaseName,
@@ -46,6 +56,10 @@ async function systemApiAuth(req, res, next) {
     if (!user)
       return res.status(404).json({
         message: "Access denied. Token user was not found.",
+      });
+    if (user.isActive === false)
+      return res.status(403).json({
+        message: "Your account is deactivated!",
       });
 
     req.sender = user;
@@ -99,6 +113,15 @@ async function checkSystemApiAuth(req, res, next) {
         message: "Session expired. Please log in again.",
         expired: true,
       });
+    }
+
+    // Ignore project-bound tokens here; project auth handles them.
+    if (
+      decodedToken.project &&
+      decodedToken.project !== systemProjectCode
+    ) {
+      next();
+      return;
     }
 
     // user

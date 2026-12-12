@@ -94,6 +94,7 @@ router.get("/accounts/:id", async (req, res, next) => {
         resetPasswordToken: 0,
         failedLoginAttempts: 0,
         lockedUntil: 0,
+        tokenVersion: 0,
       },
     });
     if (!user) return res.status(404).json({ message: "couldn't find user" });

@@ -31,13 +31,13 @@ const {
   sendVerifyEmail,
   sendResetPasswordEmail,
 } = require("../core/auth_service");
-const { getManyDocuments, countDocuments, getDocument } = require("../core/db_service");
+const { getManyDocuments, countDocuments, getDocument, updateDocument } = require("../core/db_service");
 const { hashPassword } = require("../utils/encryptions");
 const { checkDbUserApiAuth } = require("../middleware/user_auth.middleware");
 
 // ─── test app factory ────────────────────────────────────────────────────────
 
-function createApp({ byAdmin = false, sender = { _id: "user-id", email: "u@test.com" } } = {}) {
+function createApp({ byAdmin = false, sender = { _id: "user-id", email: "u@test.com" }, authRules = {} } = {}) {
   const app = express();
   app.use(express.json());
 
@@ -46,7 +46,7 @@ function createApp({ byAdmin = false, sender = { _id: "user-id", email: "u@test.
     req.project = {
       code: "testproject",
       userId: "_system",
-      authRules: {}, // use defaultAuthRules throughout
+      authRules,
     };
     req.isDbAdmin = byAdmin;
     req.byAdmin = byAdmin;
@@ -63,7 +63,12 @@ function createApp({ byAdmin = false, sender = { _id: "user-id", email: "u@test.
 // ─── tests ───────────────────────────────────────────────────────────────────
 
 describe("auth.routes.js", () => {
-  afterEach(() => jest.clearAllMocks());
+  afterEach(() => {
+    jest.clearAllMocks();
+    // Some describes override this mock; restore the pass-through default so
+    // later tests are not affected by a previously installed implementation.
+    checkDbUserApiAuth.mockImplementation((_req, _res, next) => next());
+  });
 
   // ── POST /register-with-email ─────────────────────────────────────────────
 
@@ -105,6 +110,54 @@ describe("auth.routes.js", () => {
         .send({ email: "existing@example.com", password: "Password1!" });
       expect(res.status).toBe(400);
       expect(res.body.message).toContain("already registered");
+    });
+
+    it("allows a project admin to register users when email registration is disabled", async () => {
+      registerWithEmailAndPassword.mockResolvedValue({ token: "jwt", uid: "u1" });
+      const res = await request(
+        createApp({
+          sender: { _id: "admin1", email: "a@test.com", roles: ["admin"] },
+          authRules: { allowEmailRegistration: false },
+        }),
+      )
+        .post("/register-with-email")
+        .send({
+          email: "new@example.com",
+          password: "Password1!",
+          roles: ["admin"],
+        });
+      expect(res.status).toBe(200);
+      expect(registerWithEmailAndPassword).toHaveBeenCalledWith(
+        expect.objectContaining({ roles: ["admin"] }),
+      );
+    });
+
+    it("blocks a non-admin project account when email registration is disabled", async () => {
+      const res = await request(
+        createApp({
+          sender: { _id: "user1", email: "u@test.com", roles: ["user"] },
+          authRules: { allowEmailRegistration: false },
+        }),
+      )
+        .post("/register-with-email")
+        .send({ email: "new@example.com", password: "Password1!" });
+      expect(res.status).toBe(403);
+      expect(registerWithEmailAndPassword).not.toHaveBeenCalled();
+    });
+
+    it("ignores roles submitted by an anonymous registration", async () => {
+      registerWithEmailAndPassword.mockResolvedValue({ token: "jwt", uid: "u1" });
+      const res = await request(createApp({ sender: null }))
+        .post("/register-with-email")
+        .send({
+          email: "new@example.com",
+          password: "Password1!",
+          roles: ["admin"],
+        });
+      expect(res.status).toBe(200);
+      expect(registerWithEmailAndPassword).toHaveBeenCalledWith(
+        expect.objectContaining({ roles: [] }),
+      );
     });
   });
 
@@ -366,6 +419,32 @@ describe("auth.routes.js", () => {
       expect(res.status).toBe(201);
       expect(Array.isArray(res.body.accounts)).toBe(true);
     });
+
+    it("allows a project account with the admin role (no system token)", async () => {
+      getManyDocuments.mockResolvedValue([{ _id: "u1", email: "a@test.com" }]);
+      countDocuments.mockResolvedValue(1);
+      const res = await request(
+        createApp({
+          byAdmin: false,
+          sender: { _id: "u1", email: "a@test.com", roles: ["admin"] },
+        }),
+      )
+        .post("/accounts")
+        .send({});
+      expect(res.status).toBe(201);
+    });
+
+    it("still rejects a project account without the admin role", async () => {
+      const res = await request(
+        createApp({
+          byAdmin: false,
+          sender: { _id: "u1", email: "a@test.com", roles: ["user"] },
+        }),
+      )
+        .post("/accounts")
+        .send({});
+      expect(res.status).toBe(403);
+    });
   });
 
   // ── POST /accounts/add (admin only) ──────────────────────────────────────
@@ -392,6 +471,58 @@ describe("auth.routes.js", () => {
         .post("/accounts/add")
         .send({ name: "Alice", password: "pass" });
       expect(res.status).toBe(400);
+    });
+  });
+
+  // ── PUT /accounts/:id revocation ──────────────────────────────────────────
+
+  describe("PUT /accounts/:id", () => {
+    it("does not end sessions when an account is deactivated without choosing to", async () => {
+      getDocument
+        .mockResolvedValueOnce({ _id: "507f1f77bcf86cd799439011", isActive: true, tokenVersion: 4 })
+        .mockResolvedValueOnce({ _id: "507f1f77bcf86cd799439011", isActive: false, tokenVersion: 4 });
+      updateDocument.mockResolvedValue({ matchedCount: 1 });
+
+      const res = await request(createApp({ byAdmin: true }))
+        .put("/accounts/507f1f77bcf86cd799439011")
+        .send({ isActive: false });
+
+      expect(res.status).toBe(200);
+      const updateArg = updateDocument.mock.calls[0][0];
+      expect(updateArg.updateData.isActive).toBe(false);
+      expect(updateArg.updateData).not.toHaveProperty("tokenVersion");
+    });
+
+    it("does not end sessions on a password change unless requested", async () => {
+      hashPassword.mockResolvedValue("hashed-password");
+      getDocument
+        .mockResolvedValueOnce({ _id: "507f1f77bcf86cd799439011", isActive: true, tokenVersion: 2 })
+        .mockResolvedValueOnce({ _id: "507f1f77bcf86cd799439011", isActive: true, tokenVersion: 2 });
+      updateDocument.mockResolvedValue({ matchedCount: 1 });
+
+      await request(createApp({ byAdmin: true }))
+        .put("/accounts/507f1f77bcf86cd799439011")
+        .send({ password: "NewPassword1!" });
+
+      const updateArg = updateDocument.mock.calls[0][0];
+      expect(updateArg.updateData.password).toBe("hashed-password");
+      expect(updateArg.updateData).not.toHaveProperty("tokenVersion");
+    });
+
+    it("ends sessions when revokeSessions is explicitly true", async () => {
+      getDocument
+        .mockResolvedValueOnce({ _id: "507f1f77bcf86cd799439011", isActive: true, tokenVersion: 0 })
+        .mockResolvedValueOnce({ _id: "507f1f77bcf86cd799439011", isActive: true, tokenVersion: 1 });
+      updateDocument.mockResolvedValue({ matchedCount: 1 });
+
+      await request(createApp({ byAdmin: true }))
+        .put("/accounts/507f1f77bcf86cd799439011")
+        .send({ revokeSessions: true, reason: "offboarding" });
+
+      const updateArg = updateDocument.mock.calls[0][0];
+      expect(updateArg.updateData).not.toHaveProperty("revokeSessions");
+      expect(updateArg.updateData).not.toHaveProperty("reason");
+      expect(updateArg.updateData.tokenVersion).toBe(1);
     });
   });
 });

@@ -32,7 +32,7 @@ const { stripProtectedAuthFields } = require("../utils/auth_field_guard.js");
 const { authTokenExpiryFor } = require("../utils/token_expiry.js");
 const { AppError } = require("../utils/app_error.js");
 const {
-  dbRegisterSchema,
+  dbRegisterWithRolesSchema,
   dbLoginSchema,
   dbTokenLoginSchema,
   dbAnonymousLoginSchema,
@@ -48,27 +48,60 @@ function getAuthRule(project, ruleName) {
   return rules[ruleName] !== undefined ? rules[ruleName] : defaultAuthRules[ruleName];
 }
 
-router.post("/register-with-email", authLimiter, zodValidate(dbRegisterSchema), async (req, res) => {
-  if (!getAuthRule(req.project, "allowEmailRegistration"))
-    return res.status(403).json({ message: "Email registration is currently disabled." });
-  const { email, password, name, avatar } = req.body;
-  if (getAuthRule(req.project, "requireStrongPassword") && !isStrongPassword(password))
-    return res.status(400).json({
-      message: "Password must be 8+ chars with upper, lower, number & symbol.",
-    });
-  try {
-    // Fields are passed explicitly rather than spreading req.body, so that
-    // widening dbRegisterSchema can never again leak a privileged field
-    // (e.g. roles) into the created account.
-    const user = await registerWithEmailAndPassword({
-      userId: req.project.userId,
-      projectCode: req.project.code,
-      email,
-      password,
-      name,
-      avatar,
-      expiresIn: authTokenExpiryFor(req.project),
-    });
+router.post(
+  "/register-with-email",
+  authLimiter,
+  checkDbUserApiAuth,
+  zodValidate(dbRegisterWithRolesSchema),
+  async (req, res) => {
+    // A project account with the admin role may create users even when public
+    // registration is disabled. Anonymous callers remain blocked.
+    const callerIsProjectAdmin =
+      Array.isArray(req.sender?.roles) && req.sender.roles.includes("admin");
+    if (
+      !getAuthRule(req.project, "allowEmailRegistration") &&
+      !callerIsProjectAdmin
+    )
+      return res.status(403).json({ message: "Email registration is currently disabled." });
+    const { email, password, name, avatar } = req.body;
+    // Only an authenticated project admin may assign roles here. Public
+    // registration ignores a submitted roles array of any shape.
+    let roles = [];
+    if (callerIsProjectAdmin && req.body.roles !== undefined) {
+      if (!Array.isArray(req.body.roles))
+        return res.status(400).json({ message: "roles must be an array" });
+      roles = Array.from(
+        new Set(
+          req.body.roles
+            .map((role) => String(role).trim())
+            .filter(Boolean),
+        ),
+      );
+      if (roles.length > 20)
+        return res.status(400).json({ message: "At most 20 roles are allowed" });
+      if (roles.some((role) => role.length > 50))
+        return res.status(400).json({
+          message: "Each role must be 50 characters or fewer",
+        });
+    }
+    if (getAuthRule(req.project, "requireStrongPassword") && !isStrongPassword(password))
+      return res.status(400).json({
+        message: "Password must be 8+ chars with upper, lower, number & symbol.",
+      });
+    try {
+      // Fields are passed explicitly rather than spreading req.body, so that
+      // widening the registration schema can never leak a privileged field
+      // (e.g. roles) into an anonymously created account.
+      const user = await registerWithEmailAndPassword({
+        userId: req.project.userId,
+        projectCode: req.project.code,
+        email,
+        password,
+        name,
+        avatar,
+        roles,
+        expiresIn: authTokenExpiryFor(req.project),
+      });
     sendAuthSocketEvent({
       projectCode: req.project.code,
       action: "add",
@@ -279,11 +312,48 @@ router.post("/refresh-token", authLimiter, checkDbUserApiAuth, async (req, res) 
 
 // admin
 const adminAuth = (req, res, next) => {
-  if (!req.byAdmin)
-    return res.status(403).json({ message: "Sorry admins only!" });
-  next();
+  // System admins keep their existing access. A normal project account with
+  // the `admin` role may also manage that project's users — this is the
+  // requested exception, regardless of auth/db rules and regardless of
+  // allowEmailRegistration (the add route never consulted that rule).
+  if (req.byAdmin) return next();
+  const roles = req.sender && req.sender.roles;
+  if (Array.isArray(roles) && roles.includes("admin")) return next();
+  return res.status(403).json({ message: "Sorry admins only!" });
 };
-router.use(adminAuth);
+// Populate req.sender for project-user tokens before the admin check. System
+// admin requests are already identified by req.byAdmin above.
+router.use(checkDbUserApiAuth, adminAuth);
+
+// Never hand credential material to the dashboard or to realtime listeners.
+// The admin account routes are privileged, but they used to return whole user
+// documents (password hash, reset token, lockout state) and broadcast them over
+// the accounts socket. Exclude them on every read and every socket payload.
+const SECRET_ACCOUNT_FIELDS = [
+  "password",
+  "resetPasswordToken",
+  "failedLoginAttempts",
+  "lockedUntil",
+  "tokenVersion",
+];
+
+function safeAccountSelect(select) {
+  const requested = select && typeof select === "object" ? { ...select } : {};
+  for (const field of SECRET_ACCOUNT_FIELDS) delete requested[field];
+  // Inclusion projection: omitted fields are already excluded.
+  if (Object.values(requested).some((value) => value === 1)) return requested;
+  // Exclusion projection (or no projection): explicitly exclude secrets.
+  const safe = { ...requested };
+  for (const field of SECRET_ACCOUNT_FIELDS) safe[field] = 0;
+  return safe;
+}
+
+function withoutAccountSecrets(account) {
+  if (!account) return account;
+  const safe = { ...account };
+  for (const field of SECRET_ACCOUNT_FIELDS) delete safe[field];
+  return safe;
+}
 
 // The account routes below hand unexpected failures to the central error
 // handler rather than echoing error.message at 500: these queries run against
@@ -304,13 +374,14 @@ router.post("/accounts", zodValidate(adminListAccountsSchema), async (req, res, 
       collectionName: authCollectionName,
       query,
       sort,
-      select,
+      select: safeAccountSelect(select),
       limit,
       skip,
     });
     for (let i = 0; i < accounts.length; i++) {
       const account = accounts[i];
-      account.uid = account._id.toString();
+      // `select` may legitimately omit `_id`; do not crash the list for it.
+      if (account._id != null) account.uid = account._id.toString();
     }
     const totalCount = await countDocuments({
       userId: req.project.userId,
@@ -342,10 +413,12 @@ router.post("/accounts/add", zodValidate(adminAddAccountSchema), async (req, res
       collectionName: authCollectionName,
       query: { _id: user.uid },
     });
+    if (!account)
+      throw new AppError("Account couldn't be found after creation", 404);
     sendAuthSocketEvent({
       projectCode: req.project.code,
       action: "add",
-      data: [{ ...account, uid: account._id.toString() }],
+      data: [{ ...withoutAccountSecrets(account), uid: account._id.toString() }],
     });
     return res.status(200).json(user);
   } catch (error) {
@@ -394,10 +467,68 @@ router.put("/accounts/:id", async (req, res, next) => {
   if (!isValidObjectId(req.params.id))
     return res.status(400).json({ message: "id is not valid" });
   try {
-    if (req.body.password && req.byAdmin) {
-      req.body.password = await hashPassword(req.body.password);
+    const existing = await getDocument({
+      userId: req.project.userId,
+      projectCode: req.project.code,
+      collectionName: authCollectionName,
+      query: { _id: req.params.id },
+    });
+    if (!existing)
+      return res.status(404).json({ message: "Account couldn't be found!" });
+
+    if (req.body.roles !== undefined) {
+      if (!Array.isArray(req.body.roles))
+        return res.status(400).json({ message: "roles must be an array" });
+      const roles = Array.from(
+        new Set(
+          req.body.roles
+            .map((role) => String(role).trim())
+            .filter(Boolean),
+        ),
+      );
+      if (roles.length > 20)
+        return res.status(400).json({ message: "At most 20 roles are allowed" });
+      if (roles.some((role) => role.length > 50))
+        return res.status(400).json({
+          message: "Each role must be 50 characters or fewer",
+        });
+      req.body.roles = roles;
     }
-    const updateData = stripProtectedAuthFields(authCollectionName, req.body);
+
+    const body = { ...req.body };
+    // Control fields and immutable identifiers are never written.
+    delete body._id;
+    delete body.revokeSessions;
+    delete body.reason;
+
+    // An empty password field must not blank an existing password. Only a
+    // non-empty string is a real password change.
+    const passwordChanged =
+      typeof req.body.password === "string" && req.body.password.length > 0;
+    if (passwordChanged) body.password = await hashPassword(req.body.password);
+    else delete body.password;
+
+    // Missing isActive means active, matching the middleware default.
+    const hasIsActive = Object.prototype.hasOwnProperty.call(req.body, "isActive");
+    if (hasIsActive && typeof req.body.isActive !== "boolean")
+      return res.status(400).json({ message: "isActive must be a boolean" });
+    // Ending the account's existing sessions is an explicit choice. Password
+    // changes and deactivation no longer revoke automatically; the caller sends
+    // revokeSessions:true when they want the old tokens invalidated.
+    const revokeRequested = req.body.revokeSessions === true;
+
+    const updateData = stripProtectedAuthFields(authCollectionName, body);
+    if (revokeRequested) {
+      updateData.tokenVersion = (existing.tokenVersion || 0) + 1;
+    }
+
+    // A request carrying only control fields (or an empty body) has nothing to
+    // persist. Return the existing success shape instead of sending Mongo an
+    // empty $set, which would fail the request.
+    if (Object.keys(updateData).length === 0) {
+      return res.status(200).json({ success: 1 });
+    }
+
     const result = await updateDocument({
       userId: req.project.userId,
       projectCode: req.project.code,
@@ -412,10 +543,13 @@ router.put("/accounts/:id", async (req, res, next) => {
       collectionName: authCollectionName,
       query: { _id: req.params.id },
     });
+    if (!account) throw new AppError("Account couldn't be found!", 404);
     sendAuthSocketEvent({
       projectCode: req.project.code,
       action: "update",
-      data: [{ ...account, uid: account._id.toString() }],
+      data: [
+        { ...withoutAccountSecrets(account), uid: account._id.toString() },
+      ],
     });
     return res.status(200).json({ success: result.matchedCount });
   } catch (error) {

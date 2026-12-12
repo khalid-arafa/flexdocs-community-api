@@ -192,6 +192,13 @@ async function socketAuth(socket, next) {
         // bumps the stored tokenVersion, and a mismatch here means the token
         // was issued before that revocation. Absent claim/field both default
         // to 0 so pre-existing tokens keep authenticating unchanged.
+        // A deactivated account must not keep a realtime session alive either;
+        // reject the handshake rather than silently downgrading it.
+        if (sender && sender.isActive === false) {
+          return next(
+            new Error("Authentication error: Your account is disabled"),
+          );
+        }
         const tokenVersion = decodedUserToken.tokenVersion || 0;
         if (sender && (sender.tokenVersion || 0) === tokenVersion) {
           socket.sender = sender;

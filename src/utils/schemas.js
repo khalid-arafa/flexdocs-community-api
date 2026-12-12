@@ -131,6 +131,13 @@ const dbRegisterSchema = z.object({
   avatar: z.string().max(500).optional(),
 });
 
+// Same as public registration, but lets an authenticated project admin pass
+// roles. The route strips roles for every other caller, so public signup cannot
+// self-assign a privileged role.
+const dbRegisterWithRolesSchema = dbRegisterSchema.extend({
+  roles: z.unknown().optional(),
+});
+
 const dbLoginSchema = z.object({
   email,
   password,
@@ -257,11 +264,17 @@ const adminListAccountsSchema = z.object({
   page: z.number().int().min(1).optional(),
 });
 
+const roleName = z
+  .string()
+  .trim()
+  .min(1, "Role name is required")
+  .max(50);
+
 const adminAddAccountSchema = z.object({
   name: z.string().min(1, "Name is required").max(100).trim(),
   email,
   password,
-  roles: z.array(z.string().max(50)).optional(),
+  roles: z.array(roleName).max(20).optional(),
   avatar: z.string().max(500).optional(),
 });
 
@@ -283,6 +296,7 @@ module.exports = {
   createCredentialSchema,
   // project auth
   dbRegisterSchema,
+  dbRegisterWithRolesSchema,
   dbLoginSchema,
   dbTokenLoginSchema,
   dbAnonymousLoginSchema,

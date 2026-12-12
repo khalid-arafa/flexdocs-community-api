@@ -198,6 +198,9 @@ async function loginWithToken(userId, projectCode, token) {
     query: { _id: decoded.userId },
   });
   if (!user) throw Error("User not found!");
+  // Deactivated accounts must not be able to exchange a still-unexpired token
+  // for a session. Email login already rejects them; this route did not.
+  if (user.isActive === false) throw Error("Your account is disabled");
   // Revocation check: same tokenVersion comparison used by checkDbUserApiAuth,
   // socketAuth and set-user-token. This route was missing it, so a revoked
   // token could still exchange for a session here.

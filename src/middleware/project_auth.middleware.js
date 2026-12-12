@@ -84,6 +84,7 @@ async function projectApiAuth(req, res, next) {
   const select = {
     name: 1,
     code: 1,
+    description: 1,
     isPublic: 1,
     isActive: 1,
     userId: 1,

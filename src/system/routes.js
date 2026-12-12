@@ -92,6 +92,7 @@ router.get("/me", systemApiAuth, async (req, res) => {
         resetPasswordToken: 0,
         failedLoginAttempts: 0,
         lockedUntil: 0,
+        tokenVersion: 0,
       },
     });
     if (!user)
@@ -221,6 +222,7 @@ router.delete("/me", systemApiAuth, async (req, res, next) => {
   }
 });
 
+router.use("/my/projects", require("./transfer.routes"));
 router.use("/my/projects", require("./projects.routes"));
 router.use("/admin", require("./admin.routes"));
 router.use("/settings", require("./settings.routes"));

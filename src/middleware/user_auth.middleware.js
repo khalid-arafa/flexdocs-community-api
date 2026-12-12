@@ -49,7 +49,11 @@ async function checkDbUserApiAuth(req, res, next) {
       // field too, same default. That keeps every currently-valid token
       // working unchanged until someone explicitly revokes for that user.
       const tokenVersion = decodedToken.tokenVersion || 0;
-      if (user && (user.tokenVersion || 0) === tokenVersion) {
+      if (
+        user &&
+        user.isActive !== false &&
+        (user.tokenVersion || 0) === tokenVersion
+      ) {
         req.sender = user;
       }
     }

@@ -1,7 +1,36 @@
 const express = require("express");
 const router = express.Router();
 const { ObjectId } = require("mongodb");
+const multer = require("multer");
+const os = require("os");
+const fs = require("fs");
 const { AppError } = require("../utils/app_error");
+const {
+  buildCollectionExport,
+  importCollection,
+  DEFAULT_IMPORT_MAX_BYTES,
+} = require("../core/transfer_service");
+
+const transferUpload = multer({
+  dest: os.tmpdir(),
+  limits: { fileSize: DEFAULT_IMPORT_MAX_BYTES },
+});
+
+function acceptSingleUpload(req, res, next) {
+  transferUpload.single("file")(req, res, (error) => {
+    if (!error) return next();
+    if (req.file?.path) fs.promises.rm(req.file.path, { force: true }).catch(() => {});
+    if (error instanceof multer.MulterError) {
+      return res.status(413).json({
+        message:
+          error.code === "LIMIT_FILE_SIZE"
+            ? "Import file is too large"
+            : error.message,
+      });
+    }
+    return next(error);
+  });
+}
 
 const {
   getManyDocuments,
@@ -43,6 +72,16 @@ const {
   updateManySchema,
   deleteManySchema,
 } = require("../utils/schemas");
+
+// Project-level collection transfers are an admin operation. System admins
+// (req.isDbAdmin/req.byAdmin) pass directly; a normal project account must carry
+// the `admin` role. DB rules are intentionally bypassed: this is a bulk
+// administrative export/import, not an end-user data operation.
+function canManageTransfers(req) {
+  if (req.isDbAdmin || req.byAdmin) return true;
+  const roles = req.sender && req.sender.roles;
+  return Array.isArray(roles) && roles.includes("admin");
+}
 
 // Every 500-class failure below is handed to the central error handler
 // (middleware/error_handler.middleware.js) instead of being answered inline.
@@ -221,6 +260,100 @@ router.post("/:col", collectionMiddleware, zodValidate(queryDocumentsSchema), as
     return next(error);
   }
 });
+// export a collection as JSON / NDJSON / CSV
+router.post("/:col/export", async (req, res, next) => {
+  if (!canManageTransfers(req))
+    return res.status(403).json({ message: "Access denied" });
+  if (!validateCollectionParam(req, res)) return;
+  const { format = "ndjson", query = {}, sort = {}, select } = req.body || {};
+  try {
+    const { stream, contentType, extension } = await buildCollectionExport({
+      userId: req.project.userId,
+      projectCode: req.project.code,
+      collectionName: req.params.col,
+      query,
+      sort,
+      select,
+      format,
+    });
+    res.setHeader("Content-Type", contentType);
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="${req.params.col}.${extension}"`,
+    );
+    stream.on("error", (error) => {
+      if (!res.headersSent) {
+        res.removeHeader("Content-Type");
+        res.removeHeader("Content-Disposition");
+        return next(error);
+      }
+      res.destroy(error);
+    });
+    stream.pipe(res);
+  } catch (error) {
+    return next(error);
+  }
+});
+
+// import a collection from JSON / NDJSON / CSV
+router.post(
+  "/:col/import",
+  (req, res, next) => {
+    if (!canManageTransfers(req))
+      return res.status(403).json({ message: "Access denied" });
+    if (!validateCollectionParam(req, res)) return;
+    next();
+  },
+  acceptSingleUpload,
+  async (req, res, next) => {
+    if (!req.file) return res.status(400).json({ message: "file is required" });
+
+    const cleanup = () => fs.promises.rm(req.file.path, { force: true });
+    const body = req.body || {};
+    try {
+      const rawKeyFields = body.keyFields;
+      let keyFields = [];
+      if (Array.isArray(rawKeyFields)) keyFields = rawKeyFields;
+      else if (typeof rawKeyFields === "string" && rawKeyFields.trim()) {
+        try {
+          const parsed = JSON.parse(rawKeyFields);
+          keyFields = Array.isArray(parsed) ? parsed : [];
+        } catch {
+          keyFields = rawKeyFields
+            .split(",")
+            .map((part) => part.trim())
+            .filter(Boolean);
+        }
+      }
+
+      const filename = (req.file.originalname || "").toLowerCase();
+      const format =
+        body.format ||
+        (filename.endsWith(".csv")
+          ? "csv"
+          : filename.endsWith(".json")
+            ? "json"
+            : "ndjson");
+
+      const summary = await importCollection({
+        userId: req.project.userId,
+        projectCode: req.project.code,
+        collectionName: req.params.col,
+        filePath: req.file.path,
+        format,
+        mode: body.mode || "insert",
+        onConflict: body.onConflict || "skip",
+        keyFields,
+      });
+      await cleanup().catch(() => {});
+      return res.status(200).json({ success: true, ...summary });
+    } catch (error) {
+      await cleanup().catch(() => {});
+      return next(error);
+    }
+  },
+);
+
 // get documents filters
 router.get("/:col/filters", collectionMiddleware, async (req, res, next) => {
   try {

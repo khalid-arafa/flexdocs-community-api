@@ -21,9 +21,12 @@
     "node": ">=20"
   },
   "dependencies": {
+    "archiver": "^7.0.1",
     "bcryptjs": "^3.0.3",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
+    "csv-parse": "^7.0.3",
+    "csv-stringify": "^6.9.0",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "express-rate-limit": "^8.2.1",
@@ -31,11 +34,13 @@
     "jexl": "^2.3.0",
     "jsonwebtoken": "^9.0.2",
     "mongodb": "^6.15.0",
+    "multer": "^2.5.0",
     "nodemailer": "^9.0.1",
     "pino": "^10.3.1",
     "resend": "^6.9.1",
     "sharp": "^0.33.5",
     "socket.io": "^4.8.1",
+    "unzipper": "^0.12.5",
     "zod": "^4.3.6"
   },
   "jest": {

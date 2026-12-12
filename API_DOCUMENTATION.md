@@ -267,6 +267,8 @@ Register a new user account with email and password.
 - `403` — Email registration disabled (`allowEmailRegistration` rule is false)
 - `400` — Email already registered, weak password (if `requireStrongPassword` is true), validation error
 
+**Admin exception**: an authenticated project account whose `roles` includes `"admin"` may call this route even when `allowEmailRegistration` is false, and may pass `roles`. Anonymous callers ignore any submitted `roles` array.
+
 **Side effects**:
 - Emits Socket.IO auth event: `{ add: [user] }` on room `${projectCode}/_auth`
 - If `requireEmailVerification` is true, automatically sends verification email
@@ -427,7 +429,7 @@ Create an anonymous user (no email/password).
 
 ### 7.8 Admin Auth Endpoints
 
-All endpoints below this line require system admin authentication (`req.byAdmin === true`). They return `403` for non-admin users.
+All endpoints below this line require system admin authentication (`req.byAdmin === true`) **or** a project account whose `roles` array contains `"admin"`. They return `403` for every other caller. The `roles` field is accepted by `POST /accounts/add` and `PUT /accounts/:id` (array of strings, max 20, each 50 characters or fewer).
 
 #### POST `/accounts`
 
@@ -514,9 +516,17 @@ Update a user account. Admin can set any field including password (will be hashe
   "name": "New Name",
   "roles": ["admin"],
   "password": "newpassword123",
-  "isActive": false
+  "isActive": false,
+  "revokeSessions": true,
+  "reason": "offboarding"
 }
 ```
+
+`revokeSessions` is an explicit control field, not stored on the account; when
+`true` the server increments `tokenVersion` and every existing token for the
+account stops working. Password changes and deactivation do **not** revoke
+sessions automatically — set `revokeSessions: true` when you want that.
+`reason` is also a control field and is never stored.
 
 **Success response** `200`:
 ```json
@@ -846,6 +856,57 @@ Delete multiple documents.
   "message": "Collection was deleted successfully"
 }
 ```
+
+### 8.11 Collection Import / Export
+
+All prefixed with: `/projects/:projectCode/db/:col`
+Auth: system admin, or a project account with the `admin` role. DB rules are bypassed for these bulk admin operations.
+
+#### POST `/:col/export`
+
+Export a whole collection. Body:
+
+```json
+{
+  "format": "ndjson|json|csv",
+  "query": {},
+  "sort": { "createdAt": -1 },
+  "select": null
+}
+```
+
+Returns a downloadable file (`ndjson`, `json`, or `csv`). CSV is lossy: nested objects are dot-flattened and arrays are JSON-stringified.
+
+#### POST `/:col/import`
+
+`multipart/form-data` with a `file` field and optional fields:
+
+| Field | Values | Default |
+|---|---|---|
+| `format` | `ndjson`, `json`, `csv` | inferred from filename |
+| `mode` | `insert`, `upsert` | `insert` |
+| `onConflict` | `skip`, `overwrite`, `fail` | `skip` |
+| `keyFields` | JSON array or comma-separated keys (for upsert) | none |
+
+Returns `{ success, inserted, updated, skipped, failed, errors }`. Import is incremental and non-atomic; back up first and use `skip`/`fail` when unsure. In `upsert` mode, matching documents are updated and `onConflict` is ignored; use `insert` mode when you need skip/overwrite/fail behavior.
+
+---
+
+## 8A. Project Import / Export (system admin)
+
+All prefixed with: `/my/projects` (the system router is mounted at the root).
+
+#### GET `/:projectCode/export`
+
+Downloads a ZIP bundle containing `project.json`, `rules/db.json`, `rules/auth.json`, `rules/storage.json`, `collections/*.ndjson`, `storage/buckets.ndjson`, `storage/files.ndjson`, and original file bytes. Accounts and audit records are not included.
+
+#### POST `/import`
+
+`multipart/form-data` with a `file` field and optional `code`, `name`, `description`, `onConflict` (`skip|overwrite|fail`). Creates a new **inactive** project. If the code already exists, returns `409`.
+
+#### POST `/:projectCode/import`
+
+`multipart/form-data` with a `file` field and optional `onConflict`. The target project must be inactive; otherwise returns `409`. Rules are applied after a successful data import. A failed new-project import is cleaned up; a failed existing-project import may be retried and is not atomic.
 
 ---
 

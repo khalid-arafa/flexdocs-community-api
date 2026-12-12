@@ -253,6 +253,10 @@ router.get("/:projectCode", projectApiAuth, async (req, res) => {
   try {
     const creds = generateProjectCreds(req);
     creds.isPublic = req.project.isPublic;
+    creds.isActive = req.project.isActive;
+    // The dashboard's General Settings form loads this endpoint. Without
+    // description it started blank and a plain save wiped the stored value.
+    creds.description = req.project.description ?? "";
     return res.status(200).json(creds);
   } catch (error) {
     Logger.error(error.message, { stack: error.stack });
