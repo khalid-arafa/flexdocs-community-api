@@ -1,5 +1,9 @@
 const { z } = require("zod");
 const { reservedCollectionNames, authCollectionName } = require("../constants");
+const {
+  isValidApiTokenExpiry,
+  API_TOKEN_EXPIRY_MESSAGE,
+} = require("./token_expiry");
 
 // ===== Reusable field schemas =====
 
@@ -78,7 +82,7 @@ const emailSettingsSchema = z.object({
   supportEmail: z.union([z.string().email(), z.literal("")]).optional(),
 });
 
-// First-run setup wizard: creates the single admin account. Token is checked
+// First-run setup wizard: creates the first admin account. Token is checked
 // in the route handler (not here) so we can return a clear 403 on mismatch.
 // Optional `email` lets the operator configure email during first-run setup.
 const setupSchema = z
@@ -101,6 +105,52 @@ const systemProfileUpdateSchema = z.object({
   phone: z.string().max(30).optional(),
   password: strongPassword.optional(),
   oldPassword: z.string().max(128).optional(),
+});
+
+// ===== System admin management schemas =====
+
+const createSystemAdminSchema = z.object({
+  name: z.string().min(1, "Name is required").max(100).trim(),
+  email,
+  password: strongPassword,
+  phone: z.string().max(30).optional(),
+});
+
+const systemAdminUpdateSchema = z.object({
+  name: z.string().min(1).max(100).trim().optional(),
+  email: email.optional(),
+  phone: z.string().max(30).optional(),
+  // Optional: omit to leave the password untouched, exactly like the project
+  // account update route.
+  password: strongPassword.optional(),
+  // Required only when an admin changes their OWN password through this route;
+  // changing another admin's password does not need it.
+  oldPassword: z.string().max(128).optional(),
+  isActive: z.boolean().optional(),
+  // Control field: end every existing session for this admin.
+  revokeSessions: z.boolean().optional(),
+  reason: z.string().max(500).optional(),
+});
+
+const systemAdminListSchema = z.object({
+  page: z.coerce.number().int().min(1).optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+});
+
+const apiTokenExpiry = z
+  .string()
+  .trim()
+  .min(1, "expiresIn is required")
+  .max(32)
+  .refine(isValidApiTokenExpiry, { message: API_TOKEN_EXPIRY_MESSAGE });
+
+const createApiTokenSchema = z.object({
+  name: z.string().min(1, "Name is required").max(100).trim(),
+  expiresIn: apiTokenExpiry,
+});
+
+const updateApiTokenSchema = z.object({
+  enabled: z.boolean(),
 });
 
 // ===== Project schemas =====
@@ -289,6 +339,11 @@ module.exports = {
   systemLoginSchema,
   systemRegisterSchema,
   systemProfileUpdateSchema,
+  createSystemAdminSchema,
+  systemAdminUpdateSchema,
+  systemAdminListSchema,
+  createApiTokenSchema,
+  updateApiTokenSchema,
   setupSchema,
   emailSettingsSchema,
   // projects

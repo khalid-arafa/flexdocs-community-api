@@ -74,8 +74,9 @@ Client Request
 | `/register` | System admin registration |
 | `/login` | System admin login |
 | `/me` | System admin profile |
+| `/me/tokens` | The signed-in admin's API tokens |
 | `/my/projects` | System admin project management |
-| `/admin/*` | Superadmin operations |
+| `/admin/*` | System admin management (accounts, API tokens, projects) |
 
 All tenant routes require `:projectCode` as a URL parameter. The project code identifies the tenant.
 
@@ -102,6 +103,21 @@ The middleware (`checkDbUserApiAuth`) is **optional** — if no token is provide
 **Cookie name**: `flexdocs-auth-token` or `Authorization: Bearer <jwt>`
 
 System admin tokens set `req.byAdmin = true` and `req.isDbAdmin = true`, which bypasses all database rules.
+
+The deployment supports **multiple full system admins**. The first admin is created by the first-run `/setup` wizard (or `ADMIN_EMAIL`/`ADMIN_PASS`), and an authenticated admin can create more with `POST /admin/accounts`. Every system admin has the same authority.
+
+**`lastLoginAt`** is updated on every successful email/password login and on `/login-with-token` token exchange (throttled to at most once per minute). It is still omitted from login responses.
+
+### 3.2.1 Admin API Tokens (`fdx_...`)
+
+System admins can mint per-admin API tokens:
+
+- Token format: `fdx_<32 random bytes, base64url>`. The server stores only a SHA-256 hash and a short hint; the plaintext is shown **once** at creation.
+- Sent the same way as a session JWT: `Authorization: Bearer fdx_...`.
+- Accepted by `systemApiAuth` and `checkSystemApiAuth`, so a token acts as its owning admin.
+- **Scope:** a token is a full system-admin credential, not project-scoped. Its holder can create projects and credentials and read/write data in any project, including private projects (admins bypass the `project-token` requirement). Issue tokens only to trusted automation.
+- **Lifetime:** `expiresIn` accepts `m`/`h`/`d` from 5 minutes to 365 days, or `never`/`forever`.
+- **Revocation:** `PUT .../tokens/:tokenId` with `{ "enabled": false }` stops it immediately; `DELETE` removes it permanently. Deleting the owning admin deletes their tokens.
 
 ### 3.3 Private Project Token
 
@@ -553,6 +569,153 @@ sessions automatically — set `revokeSessions: true` when you want that.
 `success` is `deletedCount` (0 or 1).
 
 **Side effects**: Emits Socket.IO auth event: `{ delete: [{ _id: id }] }` on room `${projectCode}/_auth`
+
+---
+
+## 7A. System Admin Management & API Tokens
+
+All routes in this section require an authenticated **system admin** — either a
+session JWT or an admin API token (`Authorization: Bearer fdx_...`) — with
+`req.byAdmin === true`. A project-user token is rejected.
+
+### 7A.1 `GET /admin/accounts`
+
+List system admins. Query: `page` (default 1), `limit` (default 20, max 200).
+
+Response `200`:
+```json
+{
+  "accounts": [
+    {
+      "_id": "6507...",
+      "uid": "6507...",
+      "name": "Admin",
+      "email": "admin@example.com",
+      "roles": ["admin"],
+      "isActive": true,
+      "emailVerified": true,
+      "lastLoginAt": "2026-12-12T10:00:00.000Z",
+      "createdAt": "2026-01-01T00:00:00.000Z"
+    }
+  ],
+  "page": 1,
+  "ipp": 20,
+  "totalCount": 1
+}
+```
+Secrets (`password`, `resetPasswordToken`, `failedLoginAttempts`, `lockedUntil`,
+`tokenVersion`) are never returned.
+
+### 7A.2 `POST /admin/accounts`
+
+Create another full system admin.
+
+```json
+{
+  "name": "Ops Admin",
+  "email": "ops@example.com",
+  "password": "Str0ng!Pass",
+  "phone": "+1234567890"          // optional
+}
+```
+The password must satisfy the strong-password rule (8+ chars, upper, lower,
+number, symbol). The created account gets `roles: ["admin"]`. The response is
+`{ success: true, account }`; a session token minted during creation is
+discarded and never returned.
+
+### 7A.3 `GET /admin/accounts/:id`
+
+Return one admin (safe fields only). `404` if not found.
+
+### 7A.4 `PUT /admin/accounts/:id`
+
+Update an admin. All fields optional; omitted fields are left untouched.
+
+```json
+{
+  "name": "Ops Admin",
+  "email": "ops2@example.com",
+  "phone": "+1234567890",
+  "password": "NewStr0ng!Pass",
+  "isActive": true,
+  "revokeSessions": true,
+  "reason": "rotation"
+}
+```
+
+- Changing **your own** password through this route requires `oldPassword`.
+- Changing **another admin's** password is an administrative reset and needs no
+  old password.
+- `revokeSessions: true` increments `tokenVersion`, ending every existing
+  session for that admin. Password changes and deactivation do **not** revoke
+  automatically.
+- `reason` is a control field and is never stored.
+- Deactivating the **last active admin** is refused with `400`.
+
+### 7A.5 `DELETE /admin/accounts/:id`
+
+Deletes the admin, all of their API tokens, and every project they own (the
+pre-existing cascade behavior). Deleting the **last active admin** is refused
+with `400`.
+
+### 7A.6 API token routes
+
+Owner-scoped (`req.sender`):
+```
+GET    /me/tokens
+POST   /me/tokens
+PUT    /me/tokens/:tokenId
+DELETE /me/tokens/:tokenId
+```
+
+Full-admin management of any admin:
+```
+GET    /admin/accounts/:adminId/tokens
+POST   /admin/accounts/:adminId/tokens
+PUT    /admin/accounts/:adminId/tokens/:tokenId
+DELETE /admin/accounts/:adminId/tokens/:tokenId
+```
+
+**Create** (`POST .../tokens`):
+```json
+{
+  "name": "CI deploy key",
+  "expiresIn": "30d"
+}
+```
+`expiresIn` is `m`/`h`/`d` from 5 minutes to 365 days, or `never`/`forever`.
+Token names are unique per admin. Response `200`:
+```json
+{
+  "success": true,
+  "token": "fdx_...",
+  "apiToken": {
+    "_id": "6507...",
+    "uid": "6507...",
+    "name": "CI deploy key",
+    "tokenHint": "fdx_…a1b2",
+    "enabled": true,
+    "expiresAt": "2027-01-11T10:00:00.000Z",
+    "lastUsedAt": null,
+    "createdAt": "2026-12-12T10:00:00.000Z"
+  }
+}
+```
+`token` is the only time the plaintext is available. It is sent as
+`Authorization: Bearer fdx_...`.
+
+**List** returns metadata only (no hash, no plaintext):
+```json
+{ "tokens": [ { "_id": "...", "name": "CI deploy key", "tokenHint": "fdx_…a1b2", "enabled": true, "expiresAt": "2027-01-11T10:00:00.000Z", "lastUsedAt": null, "createdAt": "..." } ] }
+```
+
+**Enable / disable** (`PUT .../tokens/:tokenId`):
+```json
+{ "enabled": false }
+```
+A disabled or expired token is rejected by the auth middleware immediately.
+
+**Delete** (`DELETE .../tokens/:tokenId`) removes it permanently.
 
 ---
 

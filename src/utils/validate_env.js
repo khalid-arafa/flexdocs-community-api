@@ -4,7 +4,7 @@
 require("dotenv").config();
 
 function validateEnv() {
-  // ADMIN_EMAIL / ADMIN_PASS are intentionally NOT required: the single admin is
+  // ADMIN_EMAIL / ADMIN_PASS are intentionally NOT required: the first admin is
   // normally created via the first-run /setup wizard. They remain supported as an
   // optional headless-seed override (see src/seeds/createAdmin.js).
   const required = [

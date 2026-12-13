@@ -43,9 +43,8 @@ function csrfProtection(req, res, next) {
   // exists (login) or explicitly tear one down (logout), and a stale auth
   // cookie left from an expired session would otherwise deadlock re-login
   // behind a CSRF check the login page cannot satisfy (it holds no session yet).
-  // Login/logout CSRF is a distinct, low-severity threat — moot on a
-  // single-admin deployment — and these routes carry their own strict rate
-  // limiter.
+  // Login/logout CSRF is a distinct, low-severity threat on an admin-only
+  // deployment, and these routes carry their own strict rate limiter.
   if (req.path === "/login" || req.path === "/logout") return next();
 
   // If the request uses only a Bearer token (no auth cookies), skip CSRF —

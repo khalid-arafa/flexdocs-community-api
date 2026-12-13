@@ -40,7 +40,11 @@ function indexCacheKey(namespace, queryFields, sortFields, sort) {
  */
 function normalizedQueryFields(query) {
   return Object.keys(query)
-    .filter((field) => field !== "_id")
+    // `$and` / `$or` / `$nor` / `$where` are query operators, not document
+    // fields. Indexing them is invalid (Mongo rejects an index key starting
+    // with `$`), and before this filter every such query logged a createIndex
+    // error and then ran without the intended index.
+    .filter((field) => field !== "_id" && !field.startsWith("$"))
     .sort();
 }
 
@@ -53,7 +57,7 @@ async function ensureIndexes({
   if (!canCreateIndexes) return;
 
   const queryFields = normalizedQueryFields(query);
-  const sortFields = Object.keys(sort);
+  const sortFields = Object.keys(sort).filter((field) => !field.startsWith("$"));
   const cacheKey = indexCacheKey(
     collection.namespace,
     queryFields,

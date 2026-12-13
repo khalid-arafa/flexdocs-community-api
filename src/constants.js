@@ -7,6 +7,9 @@ const reservedCollectionNames = [
   "_buckets",
   "_files",
   "_users",
+  // Hashed per-admin API tokens. Must never be reachable through the generic
+  // data plane or included in project import/export.
+  "_api_tokens",
   // Collides with the admin dashboard's live schema-watch colPath
   // (`${projectCode}/collections`, see watch-collections in db.sockets.js).
   // A per-collection document watch on a collection literally named
@@ -22,6 +25,12 @@ const systemProjectCollectionName = "projects";
 // creating the first admin. See claimSetupSlot in routes/setup.routes.js.
 const setupLockCollectionName = "_setup_lock";
 const SETUP_LOCK_ID = "admin-bootstrap";
+
+// Per-admin API tokens. Stored hashed in the system database; the plaintext is
+// shown exactly once at creation. A token is a system-admin credential, not a
+// project-scoped one.
+const apiTokensCollectionName = "_api_tokens";
+const apiTokenPrefix = "fdx_";
 
 // auth rules
 const defaultAuthRules = {
@@ -112,6 +121,8 @@ module.exports = {
   setupLockCollectionName,
   SETUP_LOCK_ID,
   authCollectionName,
+  apiTokensCollectionName,
+  apiTokenPrefix,
   //
   defaultAuthRules,
   //

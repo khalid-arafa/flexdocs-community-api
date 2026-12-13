@@ -33,19 +33,65 @@ const MINUTES_PER_UNIT = { m: 1, h: 60, d: 24 * 60 };
 const MIN_MINUTES = 5;
 const MAX_MINUTES = 30 * 24 * 60;
 
+// Admin API tokens are a different credential with a different risk profile:
+// they are minted deliberately from an authenticated admin session, can be
+// disabled individually, and may be long-lived. They therefore use their own
+// bounds and support an explicit non-expiring form.
+const API_MIN_MINUTES = 5;
+const API_MAX_MINUTES = 365 * 24 * 60;
+const API_TOKEN_EXPIRY_MESSAGE =
+  'expiresIn must be "never" or a duration like "30d", "12h" or "90m" (5 minutes to 365 days).';
+
 /** Duration in minutes, or null if the string isn't a valid bounded duration. */
-function durationMinutes(value) {
+function boundedDurationMinutes(value, minMinutes, maxMinutes) {
   if (typeof value !== "string") return null;
   const match = DURATION_PATTERN.exec(value.trim());
   if (!match) return null;
   const minutes = Number(match[1]) * MINUTES_PER_UNIT[match[2]];
   if (!Number.isFinite(minutes)) return null;
-  if (minutes < MIN_MINUTES || minutes > MAX_MINUTES) return null;
+  if (minutes < minMinutes || minutes > maxMinutes) return null;
   return minutes;
+}
+
+function durationMinutes(value) {
+  return boundedDurationMinutes(value, MIN_MINUTES, MAX_MINUTES);
 }
 
 function isValidAuthTokenExpiry(value) {
   return durationMinutes(value) !== null;
+}
+
+/**
+ * Parse an admin API token lifetime.
+ *
+ * `"never"` / `"forever"` deliberately produce `expiresAt: null`; the middleware
+ * treats a null expiry as "no expiry", and disabling the token is the only way
+ * to end it. Every other value is a bounded `m`/`h`/`d` duration.
+ *
+ * Returns `{ valid, expiresAt, message }` so both the zod boundary and the
+ * route can produce the same clear error.
+ */
+function parseApiTokenExpiry(value, now = Date.now()) {
+  if (typeof value !== "string") {
+    return { valid: false, expiresAt: null, message: API_TOKEN_EXPIRY_MESSAGE };
+  }
+  const trimmed = value.trim().toLowerCase();
+  if (trimmed === "never" || trimmed === "forever") {
+    return { valid: true, expiresAt: null, message: "" };
+  }
+  const minutes = boundedDurationMinutes(trimmed, API_MIN_MINUTES, API_MAX_MINUTES);
+  if (minutes === null) {
+    return { valid: false, expiresAt: null, message: API_TOKEN_EXPIRY_MESSAGE };
+  }
+  return {
+    valid: true,
+    expiresAt: new Date(now + minutes * 60 * 1000),
+    message: "",
+  };
+}
+
+function isValidApiTokenExpiry(value) {
+  return parseApiTokenExpiry(value).valid;
 }
 
 /**
@@ -76,5 +122,9 @@ module.exports = {
   authTokenExpiryFor,
   isValidAuthTokenExpiry,
   durationMinutes,
+  parseApiTokenExpiry,
+  isValidApiTokenExpiry,
+  API_TOKEN_EXPIRY_MESSAGE,
   ALLOWED_RANGE: { minMinutes: MIN_MINUTES, maxMinutes: MAX_MINUTES },
+  API_ALLOWED_RANGE: { minMinutes: API_MIN_MINUTES, maxMinutes: API_MAX_MINUTES },
 };

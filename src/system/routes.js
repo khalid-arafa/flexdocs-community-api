@@ -33,10 +33,10 @@ const { isStrongPassword } = require("../utils/validators");
 const fs = require("fs");
 const Logger = require("../utils/logger");
 
-// NOTE: public system signup (POST /register) has been removed. This is a
-// single-admin deployment — the sole admin is created once via the first-run
-// /setup wizard (see src/routes/setup.routes.js) or seeded from ADMIN_EMAIL/
-// ADMIN_PASS. There is intentionally no route to create additional system users.
+// NOTE: public system signup (POST /register) has been removed. The first admin
+// is created once via the first-run /setup wizard (see src/routes/setup.routes.js)
+// or seeded from ADMIN_EMAIL/ADMIN_PASS. Additional system admins are created by
+// an authenticated admin through /admin/accounts; there is still no public route.
 
 router.post("/login", authLimiter, zodValidate(systemLoginSchema), async (req, res) => {
   try {
@@ -221,6 +221,10 @@ router.delete("/me", systemApiAuth, async (req, res, next) => {
     return next(error);
   }
 });
+
+// The signed-in admin's own API tokens. The same router is mounted under
+// /admin/accounts/:adminId/tokens for admins managing another admin's tokens.
+router.use("/me/tokens", systemApiAuth, require("./api_tokens.routes"));
 
 router.use("/my/projects", require("./transfer.routes"));
 router.use("/my/projects", require("./projects.routes"));

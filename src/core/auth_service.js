@@ -17,6 +17,44 @@ const {
 } = require("./email_service");
 const { generateVerificationToken } = require("./verification_service");
 
+// Bounds the write cost of recording last-login time. A token exchange or login
+// that happens many times a minute should not turn into one database write per
+// call; the exact second is not important for a "last login" column.
+const LAST_LOGIN_TOUCH_MS = 60 * 1000;
+
+function shouldTouchLastLogin(lastLoginAt) {
+  if (!lastLoginAt) return true;
+  const lastMs = new Date(lastLoginAt).getTime();
+  return !Number.isFinite(lastMs) || Date.now() - lastMs > LAST_LOGIN_TOUCH_MS;
+}
+
+/**
+ * Record a successful authentication. Deliberately fire-and-forget: a failed
+ * metadata write must never turn a valid login into an error, and the explicit
+ * `.catch` prevents an unhandled rejection from terminating the process.
+ */
+function recordSuccessfulLogin({ userId, projectCode, user, resetLockout }) {
+  const updateData = {};
+  if (shouldTouchLastLogin(user.lastLoginAt)) {
+    updateData.lastLoginAt = new Date();
+  }
+  if (resetLockout) {
+    updateData.failedLoginAttempts = 0;
+    updateData.lockedUntil = null;
+  }
+  if (Object.keys(updateData).length === 0) return;
+
+  updateDocument({
+    userId,
+    projectCode,
+    collectionName: authCollectionName,
+    query: { _id: user._id },
+    updateData,
+  }).catch((err) =>
+    Logger.error("Failed to record successful login", { stack: err.stack }),
+  );
+}
+
 // register with email
 async function registerWithEmailAndPassword({
   userId,
@@ -136,16 +174,13 @@ async function loginWithEmailAndPassword({
     throw Error("Invalid email or password");
   }
 
-  // Reset lockout state on successful login.
-  if (user.failedLoginAttempts || user.lockedUntil) {
-    updateDocument({
-      userId,
-      projectCode,
-      collectionName: authCollectionName,
-      query: { _id: user._id },
-      updateData: { failedLoginAttempts: 0, lockedUntil: null },
-    }).catch((err) => Logger.error("Failed to reset lockout state", { stack: err.stack }));
-  }
+  // Reset lockout state and record the successful login in one write.
+  recordSuccessfulLogin({
+    userId,
+    projectCode,
+    user,
+    resetLockout: Boolean(user.failedLoginAttempts || user.lockedUntil),
+  });
 
   // auto-migrate legacy AES password to bcrypt on successful login
   if (needsRehash) {
@@ -206,6 +241,7 @@ async function loginWithToken(userId, projectCode, token) {
   // token could still exchange for a session here.
   const tokenVersion = decoded.tokenVersion || 0;
   if ((user.tokenVersion || 0) !== tokenVersion) throw Error("Invalid or expired token");
+  recordSuccessfulLogin({ userId, projectCode, user });
   user.token = token;
   user.uid = user._id.toString();
   delete user._id;

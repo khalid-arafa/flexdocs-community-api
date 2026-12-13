@@ -109,6 +109,7 @@ async function ensureCriticalIndexes() {
   const {
     systemProjectCollectionName,
     authCollectionName,
+    apiTokensCollectionName,
   } = require("../constants");
 
   const systemDb = DatabaseClient.db(systemDatabaseName);
@@ -138,6 +139,19 @@ async function ensureCriticalIndexes() {
     systemDb.collection(authCollectionName),
     { email: 1 },
     { unique: true, partialFilterExpression: { email: { $exists: true } } },
+  );
+
+  // Admin API tokens: the hash is the lookup key and must be unique, and the
+  // owner index makes per-admin listing/cleanup cheap.
+  await safeCreateIndex(
+    systemDb.collection(apiTokensCollectionName),
+    { tokenHash: 1 },
+    { unique: true },
+  );
+  await safeCreateIndex(
+    systemDb.collection(apiTokensCollectionName),
+    { adminId: 1 },
+    {},
   );
 }
 

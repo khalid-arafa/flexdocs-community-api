@@ -1,10 +1,10 @@
-# FlexDocs Community API (single-admin)
+# FlexDocs Community API
 
 A self-hosted Backend-as-a-Service: auth, a rules-guarded document database, file
-storage, and realtime sockets — packaged as a **single-admin** edition. There is no
-public dashboard signup; exactly one administrator runs the instance and can create
-any number of **projects** (each an isolated app backend with its own end-user auth,
-database, and storage).
+storage, and realtime sockets. There is no public dashboard signup: the first
+administrator is created by the first-run wizard, and that admin can create more
+full **system admins**. Each admin can create any number of **projects** (each an
+isolated app backend with its own end-user auth, database, and storage).
 
 This repository is **just the API** and is designed to be installed on its own. For a
 one-command full stack (nginx + this API + web dashboard + MongoDB), use the separate
@@ -52,7 +52,7 @@ Optional: `ALLOWED_ORIGINS`, `RATE_LIMIT_*`, email (`RESEND_API_KEY` or `SMTP_*`
 
 The API listens on `PORT` (default `3000`).
 
-## First-run setup (create the single admin)
+## First-run setup (create the first admin)
 
 On a fresh database no admin exists, so the API serves a one-time, token-gated wizard:
 
@@ -63,7 +63,7 @@ Endpoints:
 
 - `GET /setup/status` → `{ "needsSetup": true|false }`
 - `GET /setup` → the admin-creation page (needs the `?token=`)
-- `POST /setup` → creates the sole admin (`roles: ["admin"]`)
+- `POST /setup` → creates the first admin (`roles: ["admin"]`)
 
 The wizard is **token-gated** so a stranger can't claim the admin during the install
 window, and it **self-locks** once an admin exists (further calls return `403`). Public
@@ -104,11 +104,33 @@ API and the web dashboard, generates secrets, and starts everything via Docker C
 then prints the first-run `/setup?token=…` link. The installer lives outside this repo
 so the API stays installable on its own.
 
+## System admins and API tokens
+
+All system admins have full platform authority. An authenticated admin can create
+more admins and mint per-admin API tokens:
+
+- `GET /admin/accounts`, `POST /admin/accounts`
+- `GET /admin/accounts/:id`, `PUT /admin/accounts/:id`, `DELETE /admin/accounts/:id`
+- `GET|POST /admin/accounts/:adminId/tokens`
+- `PUT|DELETE /admin/accounts/:adminId/tokens/:tokenId`
+- Owner-scoped equivalents: `GET|POST /me/tokens`, `PUT|DELETE /me/tokens/:tokenId`
+
+API tokens are returned in plaintext **once**, stored as SHA-256 hashes, and sent as
+`Authorization: Bearer fdx_...`. `expiresIn` accepts `m`/`h`/`d` from 5 minutes to
+365 days, or `never`/`forever`. Disabling a token takes effect immediately.
+
+> **Security:** an API token is a full system-admin credential, not project-scoped.
+> Its holder can create projects and credentials and read/write any project, including
+> private projects. Issue tokens only to trusted automation and rotate them if leaked.
+
+Deactivating or deleting the **last active admin** is refused. Deleting an admin also
+deletes their API tokens and cascades to projects they own. Successful logins and token
+exchanges update `lastLoginAt` (throttled to once per minute).
+
 ## What stays multi-tenant
 
-Only **system/dashboard** signup is locked to one admin. The **projects** feature is
-unchanged: the admin creates projects, and each project keeps its own end-user auth
-under `/projects/:code/auth/*`, its own database, and storage.
+Each project keeps its own end-user auth under `/projects/:code/auth/*`, its own
+database, and its own storage. The system-admin layer is separate from project users.
 
 ## Tests
 

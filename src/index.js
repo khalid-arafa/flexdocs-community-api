@@ -76,7 +76,7 @@ app.use("/projects", projectsRoutes);
 const publicRoutes = require("./routes/public.routes");
 app.use("/", publicRoutes);
 
-// first-run setup wizard (creates the single admin; self-locks once done)
+// first-run setup wizard (creates the first admin; self-locks once done)
 const setupRoutes = require("./routes/setup.routes");
 app.use("/", setupRoutes);
 

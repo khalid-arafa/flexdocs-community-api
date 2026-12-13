@@ -105,14 +105,13 @@ router.get("/check-code/:code", async (req, res, next) => {
 // projectApiAuth resolves req.project from the URL code alone — it answers "does
 // this project exist and is this project token valid for it", NOT "may this
 // system user administer it". The routes that read or write a project's
-// credentials and rules were relying on the second question never being asked,
-// because this build has a single admin and systemApiAuth marks every system
-// user byAdmin. The moment a non-admin system user exists, that assumption turns
-// into cross-tenant disclosure of dbRules and plaintext project tokens.
+// credentials and rules still need an ownership decision when a system user is
+// not an admin.
 //
-// PUT/DELETE /:projectCode and POST /:projectCode already scope their own query
-// by { userId: req.sender._id }; this closes the same hole on the rest. It is a
-// no-op today by construction — byAdmin short-circuits it.
+// Every full system admin intentionally short-circuits this gate (they are
+// trusted operators), while a hypothetical non-admin system user remains
+// restricted to projects it owns. This keeps the guard correct if the admin
+// role is ever narrowed or a non-admin system account is introduced.
 function requireProjectOwner(req, res, next) {
   if (req.byAdmin) return next();
 

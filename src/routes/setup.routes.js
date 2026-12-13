@@ -120,7 +120,7 @@ router.get("/setup", async (req, res) => {
   }
 });
 
-// Create the single admin account (token-gated, one-time).
+// Create the first admin account (token-gated, one-time).
 router.post("/setup", authLimiter, zodValidate(setupSchema), async (req, res) => {
   try {
     if (!(await needsSetup()))

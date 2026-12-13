@@ -197,9 +197,32 @@ describe("auth_service.js", () => {
       await loginWithEmailAndPassword(params);
       expect(updateDocument).toHaveBeenCalledWith(
         expect.objectContaining({
-          updateData: { failedLoginAttempts: 0, lockedUntil: null },
+          updateData: expect.objectContaining({
+            failedLoginAttempts: 0,
+            lockedUntil: null,
+            lastLoginAt: expect.any(Date),
+          }),
         })
       );
+    });
+
+    it("should record lastLoginAt on a successful login", async () => {
+      getDocument.mockResolvedValue(makeUser());
+      await loginWithEmailAndPassword(params);
+      expect(updateDocument).toHaveBeenCalledWith(
+        expect.objectContaining({
+          updateData: expect.objectContaining({ lastLoginAt: expect.any(Date) }),
+        })
+      );
+    });
+
+    it("should skip the lastLoginAt write when it was just recorded", async () => {
+      getDocument.mockResolvedValue(makeUser({ lastLoginAt: new Date() }));
+      await loginWithEmailAndPassword(params);
+      const touchCall = updateDocument.mock.calls.find(
+        (call) => call[0].updateData?.lastLoginAt
+      );
+      expect(touchCall).toBeUndefined();
     });
 
     it("should NOT call the reset update when failedLoginAttempts is already 0", async () => {
@@ -290,6 +313,17 @@ describe("auth_service.js", () => {
       const user = await loginWithToken("user1", "testproj", "valid-token");
       expect(user.uid).toBe("user-id-123");
       expect(user.token).toBe("valid-token");
+    });
+
+    it("should record lastLoginAt when exchanging a token", async () => {
+      verifyToken.mockReturnValue({ userId: "user-id-123", project: "testproj" });
+      getDocument.mockResolvedValue(makeUser());
+      await loginWithToken("user1", "testproj", "valid-token");
+      expect(updateDocument).toHaveBeenCalledWith(
+        expect.objectContaining({
+          updateData: expect.objectContaining({ lastLoginAt: expect.any(Date) }),
+        })
+      );
     });
 
     it("should strip sensitive fields from token login response", async () => {
